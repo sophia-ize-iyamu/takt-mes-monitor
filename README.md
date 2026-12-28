@@ -1,55 +1,73 @@
-# Takt: a manufacturing-execution (MES) shop-floor monitor
+# Takt: a Manufacturing Execution System (MES) Shop-Floor Monitor
 
-What does a Manufacturing Execution System actually have to answer at the end of a shift? Which
-machine lost the most time, and why. Whether quality held. Whether a work order is still moving or
-has quietly stalled. And if a defect shows up later, which units and which work order it traces back
-to. Takt is a small, working model of that, built end to end in **C# and SQL**.
+<p>
+  <img alt="C#" height="28" src="https://img.shields.io/badge/C%23-512BD4?style=plastic">
+  <img alt=".NET 10" height="28" src="https://img.shields.io/badge/.NET%2010-512BD4?logo=dotnet&amp;logoColor=white&amp;style=plastic">
+  <img alt="SQL" height="28" src="https://img.shields.io/badge/SQL-336791?style=plastic">
+  <img alt="SQLite" height="28" src="https://img.shields.io/badge/SQLite-003B57?logo=sqlite&amp;logoColor=white&amp;style=plastic">
+</p>
 
-It is the manufacturing version of a monitoring-and-support tool: model the shop floor in a database,
-compute the metrics an MES reports, then turn those metrics into a support verdict an engineer can act
-on.
+Takt reads a shift's event log and tells a support engineer which work center needs attention, and why. It computes overall equipment effectiveness (OEE), downtime, first-pass yield and defect traceability in SQL. Each work center then gets a verdict of OK, WATCH or HOLD with the reasons attached.
 
-## What it does
-- **Models the shop floor in SQL**: work centers, work orders, a production-event log (RUN / DOWN with
-  reason codes), and a defect table for genealogy (traceability by unit serial).
-- **Computes the core MES metrics**, in SQL:
-  - **OEE** per work center, decomposed into Availability, Performance, and Quality
-    (OEE = A x P x Q, per Nakajima).
-  - **Downtime Pareto**: minutes lost by reason code, largest first.
-  - **First-pass yield** (the Quality term).
-  - **Defect genealogy**: every defect on a work order, traced by unit serial.
-- **Runs a support pass** that turns the metrics into a per-work-center verdict, **OK / WATCH / HOLD**,
-  with the reason attached. This is the analogue of triaging and resolving MES issues: availability
-  below target, a quality excursion, or a stalled work order each raise a flag.
-- **Writes a shift report** to `out/findings.md`.
+## Process
 
-## The data
-Shop-floor data is not public at the work-order level, so the project seeds **one reproducible
-synthetic shift** with faults injected on purpose (the same honest approach as my Market Data Health
-Monitor). The injected faults are:
-- **CNC-01**: a 45-minute tooling stop, which pulls availability under target.
-- **ASSY-02**: a quality excursion (a block of high scrap), which pulls first-pass yield under target.
-- **TEST-03**: a fault followed by a stall, so the work order stops producing mid-shift.
+![Figure 1: process flow from the event log to a verdict](docs/figure1_process.svg)
 
-The numbers are illustrative, not real plant data. What is real is the **method**: the schema, the SQL,
-the metric definitions, and the triage logic.
+- **Database:** work centers, work orders, a production-event log (RUN and DOWN, with reason codes) and defects by unit serial.
+- **OEE:** availability, performance and quality for each work center, multiplied together.
+- **Downtime Pareto:** minutes lost by reason code, largest first.
+- **Defect genealogy:** the defects recorded on a work order, listed by unit serial and time.
+- **Verdict:** HOLD for a stalled work order or low first-pass yield, WATCH for any other missed target.
+
+The [support runbook](RUNBOOK.md) says what to check for each verdict and when to escalate.
+
+## The shift
+
+Shop-floor data at the work-order level is rarely public, so Takt seeds 1 synthetic shift from 06:00 to 14:00. It contains 3 faults for the monitor to catch:
+
+- **CNC-01:** a 45-minute tooling stop.
+- **ASSY-02:** a block of high scrap, with 40 units scrapped in 3 hours.
+- **TEST-03:** a 30-minute equipment fault, after which production stops.
+
+![Figure 2: timeline of the shift for all 3 work centers](docs/figure2_shift.svg)
+
+## Results
+
+Takt flagged all 3 work centers. ASSY-02 and TEST-03 are on HOLD, and CNC-01 is on WATCH.
+
+![Table 1: OEE, its 3 terms and the verdict for each work center](docs/table1_verdicts.svg)
+
+TEST-03 lost the most time. Its fault took 30 minutes, and the stall that followed took 300 more. The downtime Pareto counts logged stops only, so an engineer who read it alone would start with tooling. Low availability and the stalled work order are what expose TEST-03.
+
+![Figure 3: minutes lost by reason, with the stall shown separately](docs/figure3_lost_minutes.svg)
+
+The full output is in [out/findings.md](out/findings.md).
 
 ## Run it
+
 Requires the .NET SDK (built and tested on .NET 10).
+
 ```bash
 dotnet run
 ```
-You will see the OEE table and the support verdicts in the console, and a full `out/findings.md` report.
 
-## MES concepts and references
-- **OEE** and its A x P x Q decomposition: Seiichi Nakajima, *Introduction to TPM* (the origin of the
-  85% world-class benchmark used here).
-- **Equipment states** (run, down, idle) behind availability: SEMI E10 / E79, the standard equipment
-  state and OEE definitions used across manufacturing.
-- **MES scope** (work orders, tracking, genealogy, performance analysis): ISA-95 / MESA, the reference
-  model for what a Manufacturing Execution System owns.
+The console shows the OEE table and the verdicts. The full report is written to `out/findings.md`.
+
+To redraw the figures from the database (requires Python and matplotlib):
+
+```bash
+python make_figures.py
+```
+
+## References
+
+- **OEE and the 85% benchmark:** Seiichi Nakajima, *Introduction to TPM*.
+- **Equipment states:** SEMI E10 and E79, the standards for equipment states and equipment productivity.
+- **MES scope:** ISA-95 and the MESA model, covering work orders, tracking, genealogy and performance analysis.
 
 ## Limitations
-The shift is synthetic, so the figures are illustrative. This models the *core* of an MES (tracking,
-performance, genealogy, and a support-triage layer); it is not a full platform (no scheduling, no
-labor or inventory modules, no live equipment integration).
+
+- The shift is synthetic, so the figures are illustrative.
+- The stall is read from the work order's status. Takt doesn't yet detect it from the event log.
+- 5 of the 51 units scrapped at ASSY-02 have a defect record, so the genealogy covers a sample.
+- Takt covers tracking, performance, genealogy and support triage. Scheduling, labor, inventory and live equipment connections are out of scope.
